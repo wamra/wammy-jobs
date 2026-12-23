@@ -18,7 +18,8 @@ type Options struct {
 	// added and no worker is running. Empty means the program calls Work itself.
 	Spawn []string
 	// Linger is how long a worker waits for a job that is not yet due before
-	// it leaves. Default 30s.
+	// it leaves. Default 2m, which covers the default retry delays. A job due
+	// later than this waits for the next worker.
 	Linger time.Duration
 	// Poll is how often a worker looks for new work and cancel requests.
 	// Default 200ms.
@@ -43,7 +44,7 @@ func (o Options) withDefaults() (Options, error) {
 			*d = v
 		}
 	}
-	def(&o.Linger, 30*time.Second)
+	def(&o.Linger, 2*time.Minute)
 	def(&o.Poll, 200*time.Millisecond)
 	def(&o.History, 14*24*time.Hour)
 	def(&o.AgingStep, 30*time.Second)

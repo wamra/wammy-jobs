@@ -71,6 +71,11 @@ func migrate(db *sql.DB, schema string, version int) error {
 		return nil
 	}
 	return write(context.Background(), db, func(tx *sql.Tx) error {
+		// Another process may have migrated since the version was read.
+		var now int
+		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&now); err != nil || now >= version {
+			return err
+		}
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
@@ -109,6 +114,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   finished       INTEGER NOT NULL DEFAULT 0,
   run_no         INTEGER NOT NULL DEFAULT 0,
   attempts       INTEGER NOT NULL DEFAULT 0,
+  max_attempts   INTEGER NOT NULL DEFAULT 5,
   checkpoint     TEXT,
   progress_done  INTEGER NOT NULL DEFAULT 0,
   progress_total INTEGER NOT NULL DEFAULT 0,

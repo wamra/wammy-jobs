@@ -116,7 +116,7 @@ func prune(tx *sql.Tx, name string) error {
 				dead = append(dead, h)
 			}
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, h := range dead {

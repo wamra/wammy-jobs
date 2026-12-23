@@ -206,8 +206,9 @@ func (q *Queue) insert(tx *sql.Tx, kind, args string, s addSpec) (int64, bool, e
 	if s.settle > 0 {
 		at = settleAt(now)
 	}
-	res, err := tx.Exec(`INSERT INTO jobs(kind, key, args, priority, state, run_at, queued_since, created, trigger) VALUES(?,?,?,?,'queued',?,?,?,?)`,
-		kind, s.key, args, *s.priority, ms(at), ms(now), ms(now), s.trigger)
+	reg, _ := q.registered(kind)
+	res, err := tx.Exec(`INSERT INTO jobs(kind, key, args, priority, state, run_at, queued_since, created, trigger, max_attempts) VALUES(?,?,?,?,'queued',?,?,?,?,?)`,
+		kind, s.key, args, *s.priority, ms(at), ms(now), ms(now), s.trigger, reg.maxAttempts())
 	if err != nil {
 		return 0, false, err
 	}
@@ -219,12 +220,13 @@ type jobRow struct {
 	id, runAt, notBefore, created int64
 	kind, key, args, trigger      string
 	priority, attempts, runNo     int
+	maxAttempts                   int
 	cancel                        bool
 }
 
 func loadRow(tx *sql.Tx, id int64) (r jobRow, state State, err error) {
-	err = tx.QueryRow(`SELECT id, kind, key, args, trigger, priority, attempts, run_no, cancel, run_at, not_before, created, state FROM jobs WHERE id=?`, id).
-		Scan(&r.id, &r.kind, &r.key, &r.args, &r.trigger, &r.priority, &r.attempts, &r.runNo, &r.cancel, &r.runAt, &r.notBefore, &r.created, &state)
+	err = tx.QueryRow(`SELECT id, kind, key, args, trigger, priority, attempts, run_no, cancel, run_at, not_before, created, max_attempts, state FROM jobs WHERE id=?`, id).
+		Scan(&r.id, &r.kind, &r.key, &r.args, &r.trigger, &r.priority, &r.attempts, &r.runNo, &r.cancel, &r.runAt, &r.notBefore, &r.created, &r.maxAttempts, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}

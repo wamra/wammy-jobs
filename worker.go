@@ -31,6 +31,7 @@ type worker struct {
 	q        *Queue
 	id       string
 	lockfile string
+	claims   int
 }
 
 type candidate struct {
@@ -107,7 +108,17 @@ func (q *Queue) Work(ctx context.Context, o WorkOptions) error {
 	done := make(chan error)
 	running := 0
 	var failure error
+	stopping := false
 	for {
+		if !stopping && (ctx.Err() != nil || failure != nil) {
+			// From here on a new job must start a new worker, and this one
+			// must not hold anyone's place in a line.
+			stopping = true
+			if _, err := q.db.ExecContext(bg, `UPDATE workers SET kinds='[]' WHERE id=?`, w.id); err != nil {
+				failure = errors.Join(failure, err)
+			}
+			q.m.stopWaiting(w.id, nil)
+		}
 		if ctx.Err() == nil && failure == nil {
 			if running == 0 || time.Since(recovered) >= time.Second {
 				recovered = time.Now()
@@ -217,17 +228,25 @@ type claimed struct {
 
 func (w *worker) claim(ctx context.Context) (*claimed, bool, error) {
 	q := w.q
-	list, err := q.candidates(ctx, q.kindNames())
+	kinds := q.kindNames()
+	blocked := map[string]bool{}
+query:
+	if len(kinds) == 0 {
+		q.m.stopWaiting(w.id, blocked)
+		return nil, false, nil
+	}
+	list, err := q.candidates(ctx, kinds)
 	if err != nil {
 		return nil, false, err
 	}
-	blocked := map[string]bool{}
 	for _, c := range list {
 		reg, ok := q.registered(c.kind)
-		if !ok || blocked[reg.Limit] {
+		if !ok {
 			continue
 		}
-		cl := &claimed{reg: reg, holder: fmt.Sprintf("%s/%d", w.id, c.id)}
+		// Unique per claim, so a late release cannot free a newer run.
+		w.claims++
+		cl := &claimed{reg: reg, holder: fmt.Sprintf("%s/%d/%d", w.id, c.id, w.claims)}
 		if reg.Limit != "" {
 			got, err := q.m.acquire(ctx, reg.Limit, cl.holder, w.id, w.lockfile, c.effective)
 			if err != nil {
@@ -235,7 +254,12 @@ func (w *worker) claim(ctx context.Context) (*claimed, bool, error) {
 			}
 			if !got {
 				blocked[reg.Limit] = true
-				continue
+				// Ask again without this limit's kinds: they may be all of the list.
+				kinds = slices.DeleteFunc(kinds, func(k string) bool {
+					r, _ := q.registered(k)
+					return r.Limit == reg.Limit
+				})
+				goto query
 			}
 		}
 		crashPoint("limit")
@@ -346,7 +370,7 @@ func (w *worker) recover(ctx context.Context) error {
 			}
 			ids = append(ids, id)
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, id := range ids {
@@ -360,11 +384,10 @@ func (w *worker) recover(ctx context.Context) error {
 				ms(w.q.o.Now()), r.id, r.runNo); err != nil {
 				return err
 			}
-			reg, _ := w.q.registered(r.kind)
 			switch {
 			case r.cancel:
 				err = w.q.finish(tx, r.id, Cancelled, "")
-			case r.attempts >= reg.maxAttempts():
+			case r.attempts >= r.maxAttempts:
 				// A job that kills its worker every time must not run forever.
 				err = w.q.finish(tx, r.id, Failed, "the worker died while running it")
 			default:

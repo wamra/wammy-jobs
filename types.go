@@ -121,7 +121,12 @@ func (e *waitError) Unwrap() error { return e.err }
 
 // Wait marks err as "not the job's fault", such as a server that is down: the
 // job is tried again after the delay and the attempt is not counted.
-func Wait(err error, after time.Duration) error { return &waitError{err, after} }
+func Wait(err error, after time.Duration) error {
+	if err == nil {
+		return nil
+	}
+	return &waitError{err, after}
+}
 
 type permanentError struct{ err error }
 
@@ -129,6 +134,11 @@ func (e *permanentError) Error() string { return e.err.Error() }
 func (e *permanentError) Unwrap() error { return e.err }
 
 // Permanent marks err as one that no retry can fix: the job fails at once.
-func Permanent(err error) error { return &permanentError{err} }
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &permanentError{err}
+}
 
 var errGiveWay = errors.New("jobs: gave way to more urgent work")

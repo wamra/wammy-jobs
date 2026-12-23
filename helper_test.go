@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wamra/wammy-jobs/internal/filelock"
 )
 
 // The test binary is also the worker, the adder and the hook that the tests
@@ -237,4 +239,14 @@ func start(t *testing.T, cmd *exec.Cmd) *exec.Cmd {
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 	return cmd
+}
+
+// holdLock holds file as a live process would, until the returned func is called.
+func holdLock(t *testing.T, file string) func() {
+	t.Helper()
+	l, err := filelock.Try(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() { l.Release() }
 }
