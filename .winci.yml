@@ -1,0 +1,6 @@
+# Mirrors the Windows test leg of .github/workflows/ci.yml.
+steps:
+  - name: vet
+    run: go vet ./...
+  - name: test
+    run: go test -count=1 ./...
