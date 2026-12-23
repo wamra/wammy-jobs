@@ -66,7 +66,7 @@ func Queues(ctx context.Context, machineDir string) ([]QueueInfo, error) {
 
 func (m *machine) register(path, owner string) error {
 	_, err := m.db.Exec(`INSERT INTO queues(path, owner, seen) VALUES(?,?,?)
-		ON CONFLICT(path) DO UPDATE SET owner=excluded.owner, seen=excluded.seen`, path, owner, ms(m.now()))
+		ON CONFLICT(path) DO UPDATE SET owner=CASE WHEN excluded.owner='' THEN owner ELSE excluded.owner END, seen=excluded.seen`, path, owner, ms(m.now()))
 	return err
 }
 
