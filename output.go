@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -73,21 +74,33 @@ func (q *Queue) dropOutput() {
 	}
 }
 
-// sweepOutput removes output files older than History, and empty ones that no
-// worker can still be starting with.
+// keptOutputs is how many output files a queue keeps.
+const keptOutputs = 20
+
+// sweepOutput removes output files older than History, empty ones that no
+// worker can still be starting with, and all but the newest few. It removes
+// nothing while a worker of the queue runs: a quiet worker's file is empty and
+// old, and what it prints if it dies must have somewhere to go.
 func (q *Queue) sweepOutput(dir string) {
 	list, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
+	var files []os.FileInfo
 	for _, entry := range list {
-		fi, err := entry.Info()
-		if err != nil || !validOutputName(entry.Name()) || !fi.Mode().IsRegular() {
-			continue
+		name := entry.Name()
+		if id, ok := strings.CutSuffix(name, ".lock"); ok && q.workerAlive(id) {
+			return
 		}
+		if fi, err := entry.Info(); err == nil && validOutputName(name) && fi.Mode().IsRegular() {
+			files = append(files, fi)
+		}
+	}
+	slices.SortFunc(files, func(a, b os.FileInfo) int { return b.ModTime().Compare(a.ModTime()) })
+	for i, fi := range files {
 		age := time.Since(fi.ModTime())
-		if age > q.o.History || (fi.Size() == 0 && age > time.Minute) {
-			os.Remove(filepath.Join(dir, entry.Name()))
+		if i >= keptOutputs || age > q.o.History || (fi.Size() == 0 && age > time.Minute) {
+			os.Remove(filepath.Join(dir, fi.Name()))
 		}
 	}
 }

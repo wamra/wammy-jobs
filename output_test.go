@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,5 +125,53 @@ func TestOldOutputIsSwept(t *testing.T) {
 		if _, err := os.Lstat(p); err != nil {
 			t.Errorf("%s was removed", filepath.Base(p))
 		}
+	}
+}
+
+// A quiet worker's output file is empty and old, and must outlive a sweep.
+func TestSweepSparesARunningWorker(t *testing.T) {
+	e := newEnv(t)
+	q := spawning(e)
+	hang := filepath.Join(e.dir, "hang")
+	os.WriteFile(hang, nil, 0o600)
+	add(t, q, "task", task{Log: e.log, Name: "a", Hang: hang})
+	eventually(t, "the job to start", func() bool { return len(lines(t, e.log, "start")) == 1 })
+	dir := q.path + workersSuffix
+	var mine string
+	for name := range outputs(t, q) {
+		mine = filepath.Join(dir, name)
+	}
+	old := time.Now().Add(-400 * 24 * time.Hour)
+	if err := os.Chtimes(mine, old, old); err != nil {
+		t.Fatal(err)
+	}
+	q.sweepOutput(dir)
+	_, err := os.Lstat(mine)
+	os.Remove(hang)
+	eventually(t, "the job to end", func() bool { return len(lines(t, e.log, "end")) == 1 })
+	if err != nil {
+		t.Fatal("the output file of a running worker was removed")
+	}
+}
+
+// Workers that die on start cannot fill the folder.
+func TestOutputFilesAreCapped(t *testing.T) {
+	e := newEnv(t)
+	q := spawning(e)
+	dir := q.path + workersSuffix
+	os.MkdirAll(dir, 0o700)
+	for i := range 50 {
+		p := filepath.Join(dir, fmt.Sprintf("spawn-%016x.log", i))
+		os.WriteFile(p, []byte("panic"), 0o600)
+		at := time.Now().Add(-time.Duration(i) * time.Minute)
+		os.Chtimes(p, at, at)
+	}
+	q.sweepOutput(dir)
+	left := outputs(t, q)
+	if len(left) != keptOutputs {
+		t.Fatalf("%d files kept", len(left))
+	}
+	if _, ok := left["spawn-0000000000000000.log"]; !ok {
+		t.Fatal("the newest file was removed")
 	}
 }
