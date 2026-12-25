@@ -15,7 +15,7 @@ import (
 
 // openDB opens or creates an owner-only SQLite database and brings it to the
 // given schema. Several processes may create the same file at once.
-func openDB(path, schema string, version int) (*sql.DB, error) {
+func openDB(path string, migrations []string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -38,7 +38,7 @@ func openDB(path, schema string, version int) (*sql.DB, error) {
 	for i := 0; ; i++ {
 		if db, err = driver.Open(dsn); err == nil {
 			db.SetMaxOpenConns(1)
-			if err = migrate(db, schema, version); err == nil {
+			if err = migrate(db, migrations); err == nil {
 				return db, nil
 			}
 			db.Close()
@@ -54,7 +54,11 @@ func openDB(path, schema string, version int) (*sql.DB, error) {
 // migrate creates the tables. Later releases only add tables and columns, so an
 // older release can still use a newer database; one that cannot says so in the
 // min_reader setting.
-func migrate(db *sql.DB, schema string, version int) error {
+//
+// migrations[i] takes a database from version i to i+1. Never change one that
+// has been released: add another.
+func migrate(db *sql.DB, migrations []string) error {
+	version := len(migrations)
 	var have int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&have); err != nil {
 		return err
@@ -76,8 +80,10 @@ func migrate(db *sql.DB, schema string, version int) error {
 		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&now); err != nil || now >= version {
 			return err
 		}
-		if _, err := tx.Exec(schema); err != nil {
-			return err
+		for _, step := range migrations[now:] {
+			if _, err := tx.Exec(step); err != nil {
+				return err
+			}
 		}
 		_, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version))
 		return err
@@ -97,7 +103,10 @@ func write(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-const schemaVersion = 1
+var (
+	queueMigrations   = []string{queueSchema, eventsSchema}
+	machineMigrations = []string{machineSchema}
+)
 
 const queueSchema = `
 CREATE TABLE IF NOT EXISTS jobs (

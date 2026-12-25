@@ -104,3 +104,11 @@ func (q *Queue) sweepOutput(dir string) {
 		}
 	}
 }
+
+// ownOutputName is the name of this process's output file, or "".
+func (q *Queue) ownOutputName() string {
+	if path := q.ownOutput(); path != "" {
+		return filepath.Base(path)
+	}
+	return ""
+}

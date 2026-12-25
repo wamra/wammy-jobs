@@ -40,7 +40,7 @@ func Open(path string, o Options) (*Queue, error) {
 	if path, err = filepath.Abs(path); err != nil {
 		return nil, err
 	}
-	db, err := openDB(path, queueSchema, schemaVersion)
+	db, err := openDB(path, queueMigrations)
 	if err != nil {
 		return nil, err
 	}

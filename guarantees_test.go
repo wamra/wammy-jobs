@@ -399,7 +399,7 @@ func TestOldAndNewShareFiles(t *testing.T) {
 	// What a later release may do: add a column and a kind of its own.
 	for _, s := range []string{
 		`ALTER TABLE jobs ADD COLUMN added_later TEXT NOT NULL DEFAULT 'x'`,
-		`PRAGMA user_version = 2`,
+		`PRAGMA user_version = 99`,
 		`INSERT INTO jobs(kind, state) VALUES('newer', 'queued')`,
 	} {
 		if _, err := q.db.Exec(s); err != nil {
@@ -417,7 +417,7 @@ func TestOldAndNewShareFiles(t *testing.T) {
 	if len(left) != 1 || left[0].Kind != "newer" {
 		t.Fatalf("a kind this release does not know was touched: %+v", left)
 	}
-	q.db.Exec(`INSERT INTO settings(name, value) VALUES('min_reader', '2')`)
+	q.db.Exec(`INSERT INTO settings(name, value) VALUES('min_reader', '99')`)
 	if _, err := Open(e.path, testOptions(e.dir)); !errors.Is(err, ErrNewerSchema) {
 		t.Fatalf("want ErrNewerSchema, got %v", err)
 	}

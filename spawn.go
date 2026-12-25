@@ -61,6 +61,7 @@ func (q *Queue) ensureWorker(ctx context.Context, kind string) error {
 	if err != nil || !start {
 		return err
 	}
+	q.recordOrphans(ctx)
 	if err := q.spawn(); err != nil {
 		q.db.ExecContext(ctx, `DELETE FROM settings WHERE name=?`, marker)
 		return fmt.Errorf("jobs: job is queued but no worker started: %w", err)

@@ -47,14 +47,23 @@ func (q *Queue) Work(ctx context.Context, o WorkOptions) error {
 	if q == nil {
 		return ErrUnavailable
 	}
-	err := q.work(ctx, o)
+	id, err := q.work(ctx, o)
 	if err == nil {
 		q.dropOutput()
+	} else {
+		// Said here, where it can be said: the caller may be a detached
+		// process that nobody watches.
+		recordEvent(q.db, ms(q.o.Now()), EventStopped, id, summarize(err.Error()), q.ownOutputName())
 	}
 	return err
 }
 
-func (q *Queue) work(ctx context.Context, o WorkOptions) error {
+func (q *Queue) work(ctx context.Context, o WorkOptions) (id string, err error) {
+	err = q.workLoop(ctx, o, &id)
+	return id, err
+}
+
+func (q *Queue) workLoop(ctx context.Context, o WorkOptions, id *string) error {
 	kinds := q.kindNames()
 	if len(kinds) == 0 {
 		return fmt.Errorf("%w: none registered", ErrUnknownKind)
@@ -70,6 +79,7 @@ func (q *Queue) work(ctx context.Context, o WorkOptions) error {
 	var b [8]byte
 	rand.Read(b[:])
 	w := &worker{q: q, id: hex.EncodeToString(b[:])}
+	*id = w.id
 	dir, err := q.workersDir()
 	if err != nil {
 		return err
@@ -96,6 +106,11 @@ func (q *Queue) work(ctx context.Context, o WorkOptions) error {
 				return err
 			}
 		}
+		// Which output file is this worker's, for whoever finds it dead.
+		if out := q.ownOutput(); out != "" {
+			_, err := tx.Exec(`INSERT OR REPLACE INTO settings(name, value) VALUES(?,?)`, "output:"+w.id, filepath.Base(out))
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -109,10 +124,12 @@ func (q *Queue) work(ctx context.Context, o WorkOptions) error {
 		if !left {
 			q.db.Exec(`DELETE FROM workers WHERE id=?`, w.id)
 		}
+		q.db.Exec(`DELETE FROM settings WHERE name=?`, "output:"+w.id)
 	}()
 	if err := q.trim(bg); err != nil {
 		return err
 	}
+	q.recordOrphans(bg)
 
 	done := make(chan error)
 	running := 0
@@ -188,6 +205,9 @@ func (w *worker) leave(ctx context.Context, kinds []string) (gone bool, err erro
 			return nil
 		}
 		gone = true
+		if _, err := tx.Exec(`DELETE FROM settings WHERE name=?`, "output:"+w.id); err != nil {
+			return err
+		}
 		_, err := tx.Exec(`DELETE FROM workers WHERE id=?`, w.id)
 		return err
 	})
@@ -371,26 +391,47 @@ func (w *worker) recover(ctx context.Context) error {
 	}
 	return write(ctx, w.q.db, func(tx *sql.Tx) error {
 		// A dead worker's lock is never taken again, so it is still dead.
+		why := map[string]string{}
 		for _, d := range gone {
 			if _, err := tx.Exec(`DELETE FROM workers WHERE id=?`, d.id); err != nil {
+				return err
+			}
+			var output string
+			if err := tx.QueryRow(`SELECT value FROM settings WHERE name=?`, "output:"+d.id).Scan(&output); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if !validOutputName(output) {
+				output = ""
+			}
+			why[d.id] = w.q.outputSummary(output)
+			if err := recordEvent(tx, ms(w.q.o.Now()), EventCrashed, d.id, why[d.id], output); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM settings WHERE name=?`, "output:"+d.id); err != nil {
 				return err
 			}
 			if validWorkerID(d.id) {
 				os.Remove(w.q.lockPath(d.id))
 			}
 		}
-		rows, err := tx.Query(`SELECT id FROM jobs WHERE state='running' AND worker<>? AND worker NOT IN (SELECT id FROM workers)`, w.id)
+		rows, err := tx.Query(`SELECT id, worker FROM jobs WHERE state='running' AND worker<>? AND worker NOT IN (SELECT id FROM workers)`, w.id)
 		if err != nil {
 			return err
 		}
 		var ids []int64
+		died := map[int64]string{}
 		for rows.Next() {
 			var id int64
-			if err := rows.Scan(&id); err != nil {
+			var owner string
+			if err := rows.Scan(&id, &owner); err != nil {
 				rows.Close()
 				return err
 			}
 			ids = append(ids, id)
+			died[id] = "the worker died while running it"
+			if why[owner] != "" {
+				died[id] += ": " + why[owner]
+			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
@@ -402,8 +443,8 @@ func (w *worker) recover(ctx context.Context) error {
 			} else if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE runs SET finished=?, outcome='crashed' WHERE job_id=? AND number=? AND outcome='running'`,
-				ms(w.q.o.Now()), r.id, r.runNo); err != nil {
+			if _, err := tx.Exec(`UPDATE runs SET finished=?, outcome='crashed', error=? WHERE job_id=? AND number=? AND outcome='running'`,
+				ms(w.q.o.Now()), died[id], r.id, r.runNo); err != nil {
 				return err
 			}
 			switch {
@@ -411,9 +452,9 @@ func (w *worker) recover(ctx context.Context) error {
 				err = w.q.finish(tx, r.id, Cancelled, "")
 			case r.attempts >= r.maxAttempts:
 				// A job that kills its worker every time must not run forever.
-				err = w.q.finish(tx, r.id, Failed, "the worker died while running it")
+				err = w.q.finish(tx, r.id, Failed, died[id])
 			default:
-				err = w.q.requeue(tx, r, r.attempts, time.Time{}, "the worker died while running it")
+				err = w.q.requeue(tx, r, r.attempts, time.Time{}, died[id])
 			}
 			if err != nil {
 				return err
@@ -544,6 +585,9 @@ func (q *Queue) trim(ctx context.Context) error {
 	cutoff := ms(q.o.Now().Add(-q.o.History))
 	return write(ctx, q.db, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM jobs WHERE state IN ('done','failed','cancelled') AND finished<?`, cutoff); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM worker_events WHERE at<?`, cutoff); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`DELETE FROM runs WHERE job_id NOT IN (SELECT id FROM jobs)`)

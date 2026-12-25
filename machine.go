@@ -19,7 +19,7 @@ type machine struct {
 }
 
 func openMachine(dir string, now func() time.Time) (*machine, error) {
-	db, err := openDB(filepath.Join(dir, "machine.db"), machineSchema, schemaVersion)
+	db, err := openDB(filepath.Join(dir, "machine.db"), machineMigrations)
 	if err != nil {
 		return nil, err
 	}

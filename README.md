@@ -217,6 +217,25 @@ runs, err := q.Runs(ctx, id) // one RunRecord per attempt, oldest first
 
 `Outcome` is one of `running`, `done`, `retry`, `failed`, `cancelled`, `waiting`, `gave way`, `stopped`, `crashed` or `stale`. Finished jobs and their runs are removed after `Options.History` (default 14 days), when a worker starts.
 
+### Worker events
+
+A worker that dies, never starts, or stops with an error is recorded in the queue database, one short line each.
+
+```go
+events, err := q.Events(ctx, 0) // newest first, 200 by default
+for _, e := range events {
+	fmt.Println(e.At, e.Kind, e.Summary) // 2026-01-05 10:00 crashed panic: nil map
+}
+```
+
+| `Kind` | When | Recorded by |
+|---|---|---|
+| `jobs.EventCrashed` | a worker died | the next worker on the queue |
+| `jobs.EventFailedToStart` | a started worker printed something and never reached the queue | the next start or the next worker, 10 s or more later |
+| `jobs.EventStopped` | `Work` returned an error | that worker |
+
+`Summary` is the first line the worker printed, or of the error. The full text stays in the file named by `Output`. A job that was running when its worker died gets the same line in its `RunRecord.Error`. Events are removed after `Options.History`.
+
 ### Dashboards
 
 ```go
@@ -281,7 +300,7 @@ Each row is covered by a test in [guarantees_test.go](guarantees_test.go).
 ## Limitations
 
 - A retry (or `Wait`, or `Delay`) due later than `Linger` waits for the next trigger: the worker has left, and nothing wakes one until a job of that kind is added, retried or resumed, or you call `Work`.
-- A crashed job is picked up by the next worker that runs on that queue. Nothing restarts one by itself.
+- A crashed job is picked up by the next worker that runs on that queue, and that worker records the crash. Nothing restarts one by itself, and nothing records a crash until then.
 - Under a backlog that grows without bound, a low-priority job can be delayed for a long time.
 - A handler that ignores its context cannot be cancelled or timed out.
 - If a spawned worker dies before it registers, adds in the next 5 seconds do not start another. Check the `spawn-*.log` files in `<queue>.workers/`.

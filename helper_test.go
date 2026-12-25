@@ -104,6 +104,10 @@ func helperCmd(mode, dir, queue string, more ...string) *exec.Cmd {
 
 func helper(args []string) error {
 	mode, dir, path := args[0], args[1], args[2]
+	if mode == "broken" { // a worker that dies before it opens the queue
+		fmt.Fprint(os.Stderr, "\npanic: broken worker\n\ngoroutine 1 [running]:\n")
+		os.Exit(2)
+	}
 	ctx := context.Background()
 	o := testOptions(dir)
 	if mode == "hook" {
