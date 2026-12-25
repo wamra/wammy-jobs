@@ -8,7 +8,7 @@ Feature: Adding jobs
     @id:SCN-001 @test:TestConcurrentAddsMergeIntoOne
     Scenario: Fifty simultaneous adds with one key leave a single queued job
       Given a queue with no jobs
-      When 50 programs add a job with the key "same" at the same moment
+      When 50 programs each add a job with the key "same" 3 times at the same moment
       Then the queue holds exactly one job
       And that job is queued
 

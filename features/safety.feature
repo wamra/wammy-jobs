@@ -81,7 +81,7 @@ Feature: Safety against damaged, planted and shared files
     @id:SCN-058 @test:TestClockJumps
     Scenario: A running job does not run twice when the clock jumps
       Given a job running and hanging on one worker
-      When the clock jumps 48 hours forward, 96 hours back and one year forward, with another worker run after each jump
+      When the clock is set 48 hours ahead, then 96 hours behind, then one year ahead, with another worker run after each change
       Then the job started once
       And it is done when the first worker finishes
 

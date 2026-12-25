@@ -63,12 +63,12 @@ Feature: Worker events and output files
 
     @id:SCN-041 @test:TestWorkerErrorIsRecorded
     Scenario: A worker that stops with an error records a stopped event
-      Given a queue whose run history is damaged
+      Given a queue whose run history table is missing
       And a queued job
       When a worker runs
       Then the worker returns an error
       And exactly one stopped event is recorded
-      And its summary mentions the damaged run history
+      And its summary mentions the run history table
       And it names the worker and has no output file
 
   Rule: Events are trimmed with the history
@@ -94,7 +94,7 @@ Feature: Worker events and output files
         | "one" followed by blank lines                             | "one"                                            |
         | three lines ending in "last line"                         | "last line"                                      |
         | a "panic: nil map" line followed by a goroutine trace     | "panic: nil map"                                 |
-        | "panic: first [recovered]" then "panic: second"           | "panic: second"                                  |
+        | "panic: first [recovered]" then an indented "panic: second" | "panic: second"                                  |
         | a fatal error deadlock line followed by a goroutine trace | "fatal error: all goroutines are asleep - deadlock!" |
         | one line of 300 characters                                | its first 200 characters                         |
 
@@ -117,9 +117,9 @@ Feature: Worker events and output files
       And the run of the job names that file as its log
 
     @id:SCN-046 @test:TestOldOutputIsSwept
-    Scenario Outline: The next worker start sweeps output files by age and content
+    Scenario Outline: A worker sweeps output files by age and content
       Given an output file that is <file>
-      When a worker is started
+      When a job is added and its worker has finished it
       Then the file is <result>
 
       Examples:

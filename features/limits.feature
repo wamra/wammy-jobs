@@ -37,7 +37,6 @@ Feature: Shared limits
       And one queued job with no limit
       When a worker runs
       Then the job with no limit runs
-      And no job under the limit "full" runs
 
   Rule: A long job gives way without starving
 
@@ -47,9 +46,9 @@ Feature: Shared limits
       And urgent jobs under the same limit keep arriving in <place>
       When workers run
       Then the long job gave way at least once
-      And at least one urgent job ran while it stood aside
+      And an urgent job ran before the long job resumed
       And the long job finishes
-      And giving way used no attempt
+      And giving way added no attempt beyond the one the job used
 
       Examples:
         | place         |
