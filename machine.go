@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wamra/wammy-jobs/internal/filelock"
@@ -77,25 +78,49 @@ func (m *machine) setLimit(ctx context.Context, name string, l Limit) error {
 	return err
 }
 
+// A worker's lock file is <queue>.workers/<id>.lock, where the id is 16 hex
+// digits. Paths and ids read from a database are data that another program
+// wrote: one that does not have this shape is never opened.
+const workersSuffix = ".workers"
+
+func validWorkerID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validLockPath(path string) bool {
+	name, ok := strings.CutSuffix(filepath.Base(path), ".lock")
+	return ok && validWorkerID(name) && filepath.IsAbs(path) && strings.HasSuffix(filepath.Dir(path), workersSuffix)
+}
+
 // alive reports whether the process that owns lockfile still runs: the
-// operating system drops its lock when it dies.
+// operating system drops its lock when it dies. It only reads: nothing is
+// created, written or removed.
 func alive(lockfile string) bool {
-	if _, err := os.Stat(lockfile); errors.Is(err, os.ErrNotExist) {
+	if !validLockPath(lockfile) {
 		return false
 	}
 	// Another probe holds the lock for an instant, so ask more than once.
 	for i := 0; i < 3; i++ {
-		l, err := filelock.Try(lockfile)
-		if err == nil {
-			l.Release()
+		held, err := filelock.Probe(lockfile)
+		switch {
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, filelock.ErrSymlink):
 			return false
-		}
-		if !errors.Is(err, filelock.ErrLocked) {
-			break
+		case err != nil:
+			return true // unreadable: never take work from a doubtful owner
+		case !held:
+			return false
 		}
 		time.Sleep(100 * time.Microsecond)
 	}
-	return true // held, or unreadable: never take work from a doubtful owner
+	return true
 }
 
 // prune removes holders and waiters of name whose process is gone.

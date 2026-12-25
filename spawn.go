@@ -29,18 +29,18 @@ func (q *Queue) ensureWorker(ctx context.Context, kind string) error {
 	start := false
 	marker := "spawn:" + kind
 	err := write(ctx, q.db, func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT lockfile, kinds FROM workers`)
+		rows, err := tx.Query(`SELECT id, kinds FROM workers`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var lf, kinds string
-			if err := rows.Scan(&lf, &kinds); err != nil {
+			var id, kinds string
+			if err := rows.Scan(&id, &kinds); err != nil {
 				return err
 			}
 			var ks []string
-			if json.Unmarshal([]byte(kinds), &ks) == nil && slices.Contains(ks, kind) && alive(lf) {
+			if json.Unmarshal([]byte(kinds), &ks) == nil && slices.Contains(ks, kind) && q.workerAlive(id) {
 				return rows.Close()
 			}
 		}

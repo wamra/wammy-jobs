@@ -94,3 +94,40 @@ func TestSymlinkedLockFileIsRefused(t *testing.T) {
 		t.Errorf("the symlink target was created (%v)", err)
 	}
 }
+
+func TestProbe(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.lock")
+	if _, err := Probe(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file: %v", err)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Fatal("Probe created the file")
+	}
+	l, err := Try(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := Probe(path); err != nil || !held {
+		t.Fatalf("held lock: %v %v", held, err)
+	}
+	l.Release()
+	if held, err := Probe(path); err != nil || held {
+		t.Fatalf("free lock: %v %v", held, err)
+	}
+	// Probe leaves the lock free for its owner.
+	l, err = Try(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Release()
+	if _, err := Probe(dir); err == nil {
+		t.Fatal("a folder was probed")
+	}
+	link := filepath.Join(dir, "link.lock")
+	if os.Symlink(path, link) == nil {
+		if _, err := Probe(link); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("link: %v", err)
+		}
+	}
+}

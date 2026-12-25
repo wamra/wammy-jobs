@@ -62,11 +62,15 @@ func (q *Queue) Work(ctx context.Context, o WorkOptions) error {
 	var b [8]byte
 	rand.Read(b[:])
 	w := &worker{q: q, id: hex.EncodeToString(b[:])}
-	dir := q.path + ".workers"
+	dir := q.path + workersSuffix
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	w.lockfile = filepath.Join(dir, w.id+".lock")
+	// A link here would put lock files, and their removal, somewhere else.
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("jobs: %s is not a folder", dir)
+	}
+	w.lockfile = q.lockPath(w.id)
 	// Locked before it is listed: a listed worker without a lock is dead.
 	lock, err := filelock.Try(w.lockfile)
 	if err != nil {
@@ -312,10 +316,21 @@ query:
 	return nil, false, nil
 }
 
-type other struct{ id, lockfile string }
+// lockPath is where the worker with this id keeps its lock. The lockfile
+// column says the same for a well-formed row and is never read.
+func (q *Queue) lockPath(id string) string {
+	return filepath.Join(q.path+workersSuffix, id+".lock")
+}
+
+// workerAlive reports whether the worker of a workers row still runs.
+func (q *Queue) workerAlive(id string) bool {
+	return validWorkerID(id) && alive(q.lockPath(id))
+}
+
+type other struct{ id string }
 
 func (w *worker) others(ctx context.Context) ([]other, error) {
-	rows, err := w.q.db.QueryContext(ctx, `SELECT id, lockfile FROM workers WHERE id<>?`, w.id)
+	rows, err := w.q.db.QueryContext(ctx, `SELECT id FROM workers WHERE id<>?`, w.id)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +338,7 @@ func (w *worker) others(ctx context.Context) ([]other, error) {
 	var out []other
 	for rows.Next() {
 		var o other
-		if err := rows.Scan(&o.id, &o.lockfile); err != nil {
+		if err := rows.Scan(&o.id); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -340,7 +355,7 @@ func (w *worker) recover(ctx context.Context) error {
 	}
 	var gone []other
 	for _, o := range others {
-		if !alive(o.lockfile) {
+		if !w.q.workerAlive(o.id) {
 			gone = append(gone, o)
 		}
 	}
@@ -355,7 +370,9 @@ func (w *worker) recover(ctx context.Context) error {
 			if _, err := tx.Exec(`DELETE FROM workers WHERE id=?`, d.id); err != nil {
 				return err
 			}
-			os.Remove(d.lockfile)
+			if validWorkerID(d.id) {
+				os.Remove(w.q.lockPath(d.id))
+			}
 		}
 		rows, err := tx.Query(`SELECT id FROM jobs WHERE state='running' AND worker<>? AND worker NOT IN (SELECT id FROM workers)`, w.id)
 		if err != nil {

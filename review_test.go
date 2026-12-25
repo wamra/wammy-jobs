@@ -3,6 +3,8 @@ package jobs
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -41,12 +43,14 @@ func TestStoppingWorkerDoesNotCount(t *testing.T) {
 // Many urgent jobs on a full limit must not hide a job that needs none.
 func TestBlockedLimitDoesNotHideOtherJobs(t *testing.T) {
 	q := newEnv(t).open()
-	held, err := q.m.acquire(ctx, "full", "someone", "someone", q.path+".held", 1000)
+	lockfile := q.lockPath("00000000000000aa")
+	os.MkdirAll(filepath.Dir(lockfile), 0o700)
+	held, err := q.m.acquire(ctx, "full", "someone", "someone", lockfile, 1000)
 	if err != nil || !held {
 		t.Fatal(held, err)
 	}
 	// A holder is alive while its lock is held.
-	lock := holdLock(t, q.path+".held")
+	lock := holdLock(t, lockfile)
 	defer lock()
 	ran := make(chan struct{})
 	Handle(q, "blocked", func(context.Context, *Run[int]) error { return errors.New("ran past a full limit") }, Kind{Limit: "full", Priority: 50})

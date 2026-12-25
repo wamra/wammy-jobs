@@ -42,3 +42,33 @@ func (l *Lock) Release() {
 	unlock(l.f)
 	l.f.Close()
 }
+
+// Probe reports whether the lock on an existing file is held. It never
+// creates, writes or follows a link to a file: a missing one gives an error
+// that is os.ErrNotExist.
+func Probe(path string) (held bool, err error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return false, ErrSymlink
+	}
+	if !fi.Mode().IsRegular() {
+		return false, errors.New("lock file is not a regular file")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	switch err := lock(f); {
+	case err == nil:
+		unlock(f)
+		return false, nil
+	case errors.Is(err, ErrLocked):
+		return true, nil
+	default:
+		return false, err
+	}
+}
