@@ -47,6 +47,14 @@ func (q *Queue) Work(ctx context.Context, o WorkOptions) error {
 	if q == nil {
 		return ErrUnavailable
 	}
+	err := q.work(ctx, o)
+	if err == nil {
+		q.dropOutput()
+	}
+	return err
+}
+
+func (q *Queue) work(ctx context.Context, o WorkOptions) error {
 	kinds := q.kindNames()
 	if len(kinds) == 0 {
 		return fmt.Errorf("%w: none registered", ErrUnknownKind)
@@ -62,14 +70,11 @@ func (q *Queue) Work(ctx context.Context, o WorkOptions) error {
 	var b [8]byte
 	rand.Read(b[:])
 	w := &worker{q: q, id: hex.EncodeToString(b[:])}
-	dir := q.path + workersSuffix
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := q.workersDir()
+	if err != nil {
 		return err
 	}
-	// A link here would put lock files, and their removal, somewhere else.
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		return fmt.Errorf("jobs: %s is not a folder", dir)
-	}
+	q.sweepOutput(dir)
 	w.lockfile = q.lockPath(w.id)
 	// Locked before it is listed: a listed worker without a lock is dead.
 	lock, err := filelock.Try(w.lockfile)
@@ -296,7 +301,7 @@ query:
 			cl.runState = runState{q: q, id: r.id, key: r.key, number: r.runNo, attempt: r.attempts, effective: c.effective,
 				limit: reg.Limit, args: []byte(r.args), started: q.o.Now()}
 			_, err = tx.Exec(`INSERT INTO runs(job_id, number, trigger, started, outcome, log) VALUES(?,?,?,?,'running',?)`,
-				r.id, r.runNo, r.trigger, now, q.logPath())
+				r.id, r.runNo, r.trigger, now, q.ownOutput())
 			return err
 		})
 		if err != nil || !got {

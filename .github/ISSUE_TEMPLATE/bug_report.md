@@ -17,4 +17,4 @@ labels: bug
 - Operating system and CPU:
 
 A small program or test that shows the problem, and the relevant lines of
-`<queue>.worker.log` or `RunRecord.Error`, with anything private removed:
+`<queue>.workers/spawn-*.log` or `RunRecord.Error`, with anything private removed:

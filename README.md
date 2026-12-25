@@ -74,7 +74,7 @@ func main() {
 
 	// Register every kind before adding or working.
 	jobs.Handle(q, "thumb", func(ctx context.Context, r *jobs.Run[thumb]) error {
-		fmt.Println("making a thumbnail of", r.Args.File) // goes to jobs.db.worker.log
+		fmt.Println("making a thumbnail of", r.Args.File) // kept only if the worker dies
 		return nil
 	}, jobs.Kind{})
 
@@ -241,7 +241,7 @@ If `Open` fails it returns a nil `*Queue`. Every method of a nil queue that retu
 |---|---|
 | the path given to `Open` | the queue database, with SQLite's `-wal` and `-shm` files beside it |
 | `<queue>.workers/` | one lock file per running worker, used to detect dead ones |
-| `<queue>.worker.log` | stdout and stderr of spawned workers, emptied at the next spawn once over 1 MiB |
+| `<queue>.workers/spawn-*.log` | stdout and stderr of one spawned worker. Removed when the worker leaves in good order, so a file with text in it is from a worker that died. Removed after `Options.History`. |
 | `<machine dir>/machine.db` | shared limits and the list of queues |
 
 The machine directory is `Options.MachineDir`, else `$WAMMY_JOBS_HOME`, else `wammy-jobs` under the user config directory (`os.UserConfigDir`).
@@ -284,7 +284,7 @@ Each row is covered by a test in [guarantees_test.go](guarantees_test.go).
 - A crashed job is picked up by the next worker that runs on that queue. Nothing restarts one by itself.
 - Under a backlog that grows without bound, a low-priority job can be delayed for a long time.
 - A handler that ignores its context cannot be cancelled or timed out.
-- If a spawned worker dies before it registers, adds in the next 5 seconds do not start another. Check `<queue>.worker.log`.
+- If a spawned worker dies before it registers, adds in the next 5 seconds do not start another. Check the `spawn-*.log` files in `<queue>.workers/`.
 
 ## License
 

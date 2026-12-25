@@ -53,7 +53,7 @@ func TestWorkerRowCannotNameAFile(t *testing.T) {
 	mustNotExist(t, filepath.Join(e.dir, "relative"))
 	left, _ := os.ReadDir(q.path + ".workers")
 	for _, f := range left {
-		if len(f.Name()) != len("0123456789abcdef.lock") {
+		if len(f.Name()) != len("0123456789abcdef.lock") && !validOutputName(f.Name()) {
 			t.Fatalf("unexpected file %s in the workers folder", f.Name())
 		}
 	}

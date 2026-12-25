@@ -16,7 +16,7 @@ Only the latest release (and the current `main`) receives security fixes.
 
 ## Scope
 
-wammy-jobs reads and writes its queue database, the lock files and worker log
+wammy-jobs reads and writes its queue database, the lock and worker output files
 beside it, and `machine.db` in the machine directory. It opens no network
 connection. It starts one kind of program: the command in `Options.Spawn`,
 given by your code.

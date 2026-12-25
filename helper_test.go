@@ -112,6 +112,7 @@ func helper(args []string) error {
 	if step := os.Getenv("CRASH_AT"); step != "" && mode == "work" {
 		crashPoint = func(s string) {
 			if s == step {
+				fmt.Fprintln(os.Stderr, "crash at", step)
 				os.Exit(3)
 			}
 		}

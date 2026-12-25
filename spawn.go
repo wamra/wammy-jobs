@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -16,8 +17,6 @@ import (
 // spawnGrace is how long a started worker has to register before another may be
 // started for the same kind.
 const spawnGrace = 5 * time.Second
-
-func (q *Queue) logPath() string { return q.path + ".worker.log" }
 
 // ensureWorker starts a worker unless one that knows kind is running or was
 // just started. The check is a write transaction, as is a worker's decision to
@@ -69,20 +68,17 @@ func (q *Queue) ensureWorker(ctx context.Context, kind string) error {
 	return nil
 }
 
-// spawn starts the worker command detached, with its output in a log file so
-// that it holds none of the caller's pipes.
+// spawn starts the worker command detached, with its output in a file of its
+// own so that it holds none of the caller's pipes.
 func (q *Queue) spawn() error {
-	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	if fi, err := os.Stat(q.logPath()); err == nil && fi.Size() > 1<<20 {
-		flags |= os.O_TRUNC
-	}
-	log, err := os.OpenFile(q.logPath(), flags, 0o600)
+	out, err := q.newOutput()
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	defer out.Close()
 	cmd := exec.Command(q.o.Spawn[0], q.o.Spawn[1:]...)
-	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Env = append(os.Environ(), outputEnv+"="+filepath.Base(out.Name()))
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
