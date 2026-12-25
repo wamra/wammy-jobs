@@ -3,7 +3,7 @@
 A durable job queue on SQLite for Go programs on one machine. There is no service to install: the program that adds a job makes sure a worker is running, the worker drains the queue and exits.
 
 ```sh
-go get github.com/wamra/wammy-jobs@v0.2.0
+go get github.com/wamra/wammy-jobs@v0.3.0
 ```
 
 Requires Go 1.26. The package name is `jobs`. SQLite comes from [ncruces/go-sqlite3](https://github.com/ncruces/go-sqlite3), so no C compiler is needed.
