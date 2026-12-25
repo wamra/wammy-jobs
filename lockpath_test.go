@@ -68,13 +68,17 @@ func TestMachineRowCannotNameAFile(t *testing.T) {
 	os.WriteFile(victim, []byte("keep"), 0o600)
 	absent := filepath.Join(e.dir, "absent.txt")
 	missing := filepath.Join(e.dir, "x.db.workers", "00000000000000aa.lock")
+	mdb, err := q.m.open()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, path := range []string{victim, absent, missing, "relative.workers/00000000000000aa.lock", e.dir} {
 		for _, table := range []string{"holders", "waiting"} {
 			extra, value := "", ""
 			if table == "waiting" {
 				extra, value = ", priority", ", 1000"
 			}
-			if _, err := q.m.db.Exec(`INSERT INTO `+table+`(name, holder, lockfile, since`+extra+`) VALUES('model', ?, ?, 0`+value+`)`, i, path); err != nil {
+			if _, err := mdb.Exec(`INSERT INTO `+table+`(name, holder, lockfile, since`+extra+`) VALUES('model', ?, ?, 0`+value+`)`, i, path); err != nil {
 				t.Fatal(err)
 			}
 		}

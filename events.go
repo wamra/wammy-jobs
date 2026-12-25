@@ -33,6 +33,9 @@ const (
 	EventFailedToStart = "failed to start"
 	// EventStopped: Work returned an error.
 	EventStopped = "stopped with an error"
+	// EventSharedFileRebuilt: the machine's shared file was damaged; it was
+	// set aside and a new one was made. No worker is named.
+	EventSharedFileRebuilt = "shared file rebuilt"
 )
 
 const eventsSchema = `

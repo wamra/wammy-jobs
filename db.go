@@ -16,6 +16,12 @@ import (
 // openDB opens or creates an owner-only SQLite database and brings it to the
 // given schema. Several processes may create the same file at once.
 func openDB(path string, migrations []string) (*sql.DB, error) {
+	return openDBWith(path, migrations, 30000, 500)
+}
+
+// openDBWith is openDB with a chosen wait: busyMS for a lock inside SQLite,
+// and tries for the moments SQLite does not wait at all.
+func openDBWith(path string, migrations []string, busyMS, tries int) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -28,7 +34,7 @@ func openDB(path string, migrations []string) (*sql.DB, error) {
 
 	q := url.Values{}
 	q.Add("_txlock", "immediate")
-	q.Add("_pragma", "busy_timeout(30000)")
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyMS))
 	q.Add("_pragma", "journal_mode(wal)")
 	q.Add("_pragma", "synchronous(normal)")
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
@@ -44,7 +50,7 @@ func openDB(path string, migrations []string) (*sql.DB, error) {
 			db.Close()
 		}
 		msg := err.Error()
-		if i >= 500 || !(strings.Contains(msg, "locked") || strings.Contains(msg, "busy")) {
+		if i >= tries || !(strings.Contains(msg, "locked") || strings.Contains(msg, "busy")) {
 			return nil, fmt.Errorf("jobs: open %s: %w", path, err)
 		}
 		time.Sleep(20 * time.Millisecond)

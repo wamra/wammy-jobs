@@ -4,26 +4,159 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/ncruces/go-sqlite3"
 
 	"github.com/wamra/wammy-jobs/internal/filelock"
 )
 
-// machine is machine.db: the shared limits and the list of queues.
+// machine is machine.db: the shared limits and the list of queues. It is
+// opened when a limit is first used, so a queue that uses none does not depend
+// on it. Everything in it is rebuilt as programs run: who holds a limit now,
+// the limit settings and the list of queues. A damaged file is therefore set
+// aside and a new one is made.
 type machine struct {
-	db  *sql.DB
+	dir string
 	now func() time.Time
+	// rebuilt, if set, is told when a damaged file was set aside.
+	rebuilt func(aside string, cause error)
+
+	mu sync.Mutex
+	db *sql.DB
 }
 
-func openMachine(dir string, now func() time.Time) (*machine, error) {
-	db, err := openDB(filepath.Join(dir, "machine.db"), machineMigrations)
+func newMachine(dir string, now func() time.Time) *machine {
+	return &machine{dir: dir, now: now}
+}
+
+func (m *machine) file() string { return filepath.Join(m.dir, "machine.db") }
+
+// damaged reports that err says the file is not a usable database.
+func damaged(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, sqlite3.NOTADB) || errors.Is(err, sqlite3.CORRUPT) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "not a database") || strings.Contains(msg, "malformed")
+}
+
+// open returns the database, opening it on first use and rebuilding it if it
+// is damaged.
+func (m *machine) open() (*sql.DB, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.db != nil {
+		return m.db, nil
+	}
+	db, err := openDB(m.file(), machineMigrations)
+	if damaged(err) {
+		if err = m.rebuild(err); err == nil {
+			db, err = openDB(m.file(), machineMigrations)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &machine{db, now}, nil
+	m.db = db
+	return db, nil
+}
+
+// opened returns the database if this program has used it, else nil.
+func (m *machine) opened() *sql.DB {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.db
+}
+
+func (m *machine) close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.db == nil {
+		return nil
+	}
+	err := m.db.Close()
+	m.db = nil
+	return err
+}
+
+// do runs fn on the database. If fn finds the file damaged, the file is
+// rebuilt and fn runs once more.
+func (m *machine) do(fn func(*sql.DB) error) error {
+	db, err := m.open()
+	if err != nil {
+		return err
+	}
+	if err = fn(db); !damaged(err) {
+		return err
+	}
+	m.mu.Lock()
+	if m.db == db { // nobody reopened it meanwhile
+		m.db.Close()
+		m.db = nil
+		if rerr := m.rebuild(err); rerr != nil {
+			m.mu.Unlock()
+			return errors.Join(err, rerr)
+		}
+	}
+	m.mu.Unlock()
+	if db, err = m.open(); err != nil {
+		return err
+	}
+	return fn(db)
+}
+
+// rebuild sets a damaged machine.db aside. One program at a time: the others
+// wait, look again and find the new file. The caller holds m.mu and has closed
+// its own handle.
+func (m *machine) rebuild(cause error) error {
+	path := m.file()
+	var lock *filelock.Lock
+	var err error
+	for i := 0; ; i++ {
+		if lock, err = filelock.Try(path + ".rebuild.lock"); err == nil {
+			break
+		}
+		if !errors.Is(err, filelock.ErrLocked) || i >= 200 {
+			return fmt.Errorf("jobs: %s is damaged and could not be set aside: %w", path, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer lock.Release()
+	// Another program may have set it aside already: only a file that is
+	// still damaged is moved.
+	if db, err := openDBWith(path, machineMigrations, 2000, 100); err == nil {
+		var result string
+		err = db.QueryRow(`PRAGMA quick_check`).Scan(&result)
+		db.Close()
+		if err == nil && result == "ok" {
+			return nil
+		}
+	} else if !damaged(err) {
+		return err
+	}
+	aside := path + ".damaged-" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+	if err := os.Rename(path, aside); err != nil {
+		return fmt.Errorf("jobs: %s is damaged and could not be set aside: %w", path, err)
+	}
+	for _, side := range []string{"-wal", "-shm"} {
+		if err := os.Rename(path+side, aside+side); err != nil && !errors.Is(err, os.ErrNotExist) {
+			os.Remove(path + side) // a new database must not read the old one's journal
+		}
+	}
+	if m.rebuilt != nil {
+		m.rebuilt(filepath.Base(aside), cause)
+	}
+	return nil
 }
 
 // QueueInfo is one queue known on this machine.
@@ -40,12 +173,13 @@ func Queues(ctx context.Context, machineDir string) ([]QueueInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := openMachine(o.MachineDir, o.Now)
+	m := newMachine(o.MachineDir, o.Now)
+	db, err := m.open()
 	if err != nil {
 		return nil, err
 	}
-	defer m.db.Close()
-	rows, err := m.db.QueryContext(ctx, `SELECT path, owner, seen FROM queues ORDER BY path`)
+	defer m.close()
+	rows, err := db.QueryContext(ctx, `SELECT path, owner, seen FROM queues ORDER BY path`)
 	if err != nil {
 		return nil, err
 	}
@@ -65,17 +199,38 @@ func Queues(ctx context.Context, machineDir string) ([]QueueInfo, error) {
 	return out, rows.Err()
 }
 
-func (m *machine) register(path, owner string) error {
-	_, err := m.db.Exec(`INSERT INTO queues(path, owner, seen) VALUES(?,?,?)
+// registerWait is how long Open may spend adding the queue to the list.
+const registerWait = 250
+
+// register adds the queue to the machine's list for dashboards. It is done on
+// a connection of its own that gives up quickly, and its failure is not the
+// caller's: a queue opens and works without being listed, and the next Open
+// tries again.
+func (m *machine) register(path, owner string) {
+	db, err := openDBWith(m.file(), machineMigrations, registerWait, 1)
+	if damaged(err) {
+		m.mu.Lock()
+		err = m.rebuild(err)
+		m.mu.Unlock()
+		if err == nil {
+			db, err = openDBWith(m.file(), machineMigrations, registerWait, 1)
+		}
+	}
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	db.Exec(`INSERT INTO queues(path, owner, seen) VALUES(?,?,?)
 		ON CONFLICT(path) DO UPDATE SET owner=CASE WHEN excluded.owner='' THEN owner ELSE excluded.owner END, seen=excluded.seen`, path, owner, ms(m.now()))
-	return err
 }
 
 func (m *machine) setLimit(ctx context.Context, name string, l Limit) error {
-	_, err := m.db.ExecContext(ctx, `INSERT INTO limits(name, concurrent, every_ms) VALUES(?,?,?)
-		ON CONFLICT(name) DO UPDATE SET concurrent=excluded.concurrent, every_ms=excluded.every_ms`,
-		name, max(l.Concurrent, 1), l.Every.Milliseconds())
-	return err
+	return m.do(func(db *sql.DB) error {
+		_, err := db.ExecContext(ctx, `INSERT INTO limits(name, concurrent, every_ms) VALUES(?,?,?)
+			ON CONFLICT(name) DO UPDATE SET concurrent=excluded.concurrent, every_ms=excluded.every_ms`,
+			name, max(l.Concurrent, 1), l.Every.Milliseconds())
+		return err
+	})
 }
 
 // A worker's lock file is <queue>.workers/<id>.lock, where the id is 16 hex
@@ -155,7 +310,16 @@ func prune(tx *sql.Tx, name string) error {
 
 // acquire takes a place in the limit, or records that waiter is in line.
 func (m *machine) acquire(ctx context.Context, name, holder, waiter, lockfile string, priority int) (ok bool, err error) {
-	err = write(ctx, m.db, func(tx *sql.Tx) error {
+	err = m.do(func(db *sql.DB) error {
+		ok = false
+		return m.acquireIn(ctx, db, &ok, name, holder, waiter, lockfile, priority)
+	})
+	return ok, err
+}
+
+func (m *machine) acquireIn(ctx context.Context, db *sql.DB, got *bool, name, holder, waiter, lockfile string, priority int) error {
+	ok := false
+	err := write(ctx, db, func(tx *sql.Tx) error {
 		if err := prune(tx, name); err != nil {
 			return err
 		}
@@ -196,16 +360,23 @@ func (m *machine) acquire(ctx context.Context, name, holder, waiter, lockfile st
 		}
 		return nil
 	})
-	return ok, err
+	*got = ok && err == nil
+	return err
 }
 
 func (m *machine) release(name, holder string) {
-	m.db.Exec(`DELETE FROM holders WHERE name=? AND holder=?`, name, holder)
+	if db := m.opened(); db != nil {
+		db.Exec(`DELETE FROM holders WHERE name=? AND holder=?`, name, holder)
+	}
 }
 
 // stopWaiting takes waiter out of every line except those in keep.
 func (m *machine) stopWaiting(waiter string, keep map[string]bool) {
-	rows, err := m.db.Query(`SELECT name FROM waiting WHERE holder=?`, waiter)
+	db := m.opened()
+	if db == nil {
+		return // this program never stood in a line
+	}
+	rows, err := db.Query(`SELECT name FROM waiting WHERE holder=?`, waiter)
 	if err != nil {
 		return
 	}
@@ -218,13 +389,17 @@ func (m *machine) stopWaiting(waiter string, keep map[string]bool) {
 	}
 	rows.Close()
 	for _, n := range drop {
-		m.db.Exec(`DELETE FROM waiting WHERE name=? AND holder=?`, n, waiter)
+		db.Exec(`DELETE FROM waiting WHERE name=? AND holder=?`, n, waiter)
 	}
 }
 
 // urgentWaiter reports whether a live waiter for name outranks priority.
 func (m *machine) urgentWaiter(name string, priority int) bool {
-	rows, err := m.db.Query(`SELECT lockfile FROM waiting WHERE name=? AND priority>?`, name, priority)
+	db := m.opened()
+	if db == nil {
+		return false
+	}
+	rows, err := db.Query(`SELECT lockfile FROM waiting WHERE name=? AND priority>?`, name, priority)
 	if err != nil {
 		return false
 	}

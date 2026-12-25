@@ -44,16 +44,14 @@ func Open(path string, o Options) (*Queue, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := openMachine(o.MachineDir, o.Now)
-	if err != nil {
-		db.Close()
-		return nil, err
+	// The shared file is not needed to open a queue: it is opened when a limit
+	// is first used, and listing the queue in it is best effort.
+	m := newMachine(o.MachineDir, o.Now)
+	m.rebuilt = func(aside string, cause error) {
+		recordEvent(db, ms(o.Now()), EventSharedFileRebuilt, "",
+			summarize("the shared file was damaged and set aside as "+aside+": "+cause.Error()), "")
 	}
-	if err := m.register(path, o.Owner); err != nil {
-		db.Close()
-		m.db.Close()
-		return nil, err
-	}
+	m.register(path, o.Owner)
 	return &Queue{path: path, o: o, db: db, m: m, kinds: map[string]registration{}}, nil
 }
 
@@ -62,7 +60,7 @@ func (q *Queue) Close() error {
 	if q == nil {
 		return nil
 	}
-	return errors.Join(q.db.Close(), q.m.db.Close())
+	return errors.Join(q.db.Close(), q.m.close())
 }
 
 // Path is the queue's database file.

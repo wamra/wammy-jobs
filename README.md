@@ -233,6 +233,7 @@ for _, e := range events {
 | `jobs.EventCrashed` | a worker died | the next worker on the queue |
 | `jobs.EventFailedToStart` | a started worker printed something and never reached the queue | the next start or the next worker, 10 s or more later |
 | `jobs.EventStopped` | `Work` returned an error | that worker |
+| `jobs.EventSharedFileRebuilt` | the machine's shared file was damaged and was set aside | the program that found it |
 
 `Summary` is one line: the Go panic or fatal error line if the worker printed one, else its last line, or the error. The full text stays in the file named by `Output`. A job that was running when its worker died gets the same line in its `RunRecord.Error`. Events are removed after `Options.History`.
 
@@ -274,9 +275,12 @@ If `Open` fails it returns a nil `*Queue`. Every method of a nil queue that retu
 | the path given to `Open` | the queue database, with SQLite's `-wal` and `-shm` files beside it |
 | `<queue>.workers/` | one lock file per running worker, used to detect dead ones |
 | `<queue>.workers/spawn-*.log` | stdout and stderr of one spawned worker. Removed when the worker leaves in good order, so a file with text in it is from a worker that died. Nothing is removed while a worker runs; after that, files older than `Options.History` and all but the newest 20 go. |
-| `<machine dir>/machine.db` | shared limits and the list of queues |
+| `<machine dir>/machine.db` | shared limits and the list of queues. Opened when a limit is first used; a queue that uses none works without it. |
+| `<machine dir>/machine.db.damaged-<time>` | a shared file that was found damaged and set aside. A new one was made; delete this one when you have looked at it. |
 
 The machine directory is `Options.MachineDir`, else `$WAMMY_JOBS_HOME`, else `wammy-jobs` under the user config directory (`os.UserConfigDir`).
+
+The shared file holds nothing that is not rebuilt as programs run. After a rebuild, a limit's settings are the defaults (one at a time) until a program calls `SetLimit` again, and jobs that held a limit before the rebuild are not counted, so a limit can be exceeded until they finish. On Windows a file that another program holds open cannot be set aside: jobs that need a limit fail with the error until those programs have closed it.
 
 A spawned worker inherits the environment and working directory of the process that started it, and keeps them while it drains jobs added by others.
 
@@ -291,7 +295,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Guarantees
 
-Each row is covered by a test in [guarantees_test.go](guarantees_test.go).
+Each row is covered by a test in [guarantees_test.go](guarantees_test.go) or [machine_test.go](machine_test.go).
 
 | Situation | Behaviour |
 |---|---|
@@ -308,6 +312,7 @@ Each row is covered by a test in [guarantees_test.go](guarantees_test.go).
 | The clock jumps mid-job | the running job does not run twice |
 | An older release opens a newer database | it keeps working and leaves unknown kinds alone, unless the database says it cannot (`ErrNewerSchema`) |
 | A damaged file or a full disk | you get an error, not a crash |
+| The shared file is damaged, or another program holds it | queues open and jobs without a limit run; a damaged file is set aside and rebuilt |
 | The process that added a job exits | the spawned worker carries on, holding none of its pipes |
 
 ## Limitations
