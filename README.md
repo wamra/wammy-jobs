@@ -276,11 +276,11 @@ If `Open` fails it returns a nil `*Queue`. Every method of a nil queue that retu
 | `<queue>.workers/` | one lock file per running worker, used to detect dead ones |
 | `<queue>.workers/spawn-*.log` | stdout and stderr of one spawned worker. Removed when the worker leaves in good order, so a file with text in it is from a worker that died. Nothing is removed while a worker runs; after that, files older than `Options.History` and all but the newest 20 go. |
 | `<machine dir>/machine.db` | shared limits and the list of queues. Opened when a limit is first used; a queue that uses none works without it. |
-| `<machine dir>/machine.db.damaged-<time>` | a shared file that was found damaged and set aside. A new one was made; delete this one when you have looked at it. |
+| `<machine dir>/machine.db.damaged-<time>` | a shared file that was found damaged and set aside. A new one was made. The newest 3 are kept. |
 
 The machine directory is `Options.MachineDir`, else `$WAMMY_JOBS_HOME`, else `wammy-jobs` under the user config directory (`os.UserConfigDir`).
 
-The shared file holds nothing that is not rebuilt as programs run. After a rebuild, a limit's settings are the defaults (one at a time) until a program calls `SetLimit` again, and jobs that held a limit before the rebuild are not counted, so a limit can be exceeded until they finish. On Windows a file that another program holds open cannot be set aside: jobs that need a limit fail with the error until those programs have closed it.
+The shared file holds nothing that is not rebuilt as programs run. After a rebuild, a limit's settings are the defaults (one at a time) until a program calls `SetLimit` again, and jobs that held a limit before the rebuild are not counted, so a limit can be exceeded until they finish. A program that had the old file open moves to the new one at its next use of a limit. A rebuild found by `Queues` alone records no event. On Windows a file that another program holds open cannot be set aside: jobs that need a limit fail with the error until those programs have closed it.
 
 A spawned worker inherits the environment and working directory of the process that started it, and keeps them while it drains jobs added by others.
 

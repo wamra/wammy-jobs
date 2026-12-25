@@ -42,5 +42,36 @@ Feature: The shared machine file
     Scenario: A queue opens and runs a job while another program holds the shared file
       Given another program is writing to the shared machine file
       When a queue is opened and a worker runs a job with no limit
-      Then the job is done within 5 seconds
+      Then the job is done within 3 seconds
       And no file is set aside
+
+  Rule: A program keeps up with the shared file
+
+    @id:SCN-082 @test:TestSharedFileDamagedWhileOpenCostsNoJob
+    Scenario: No job fails when the shared file is overwritten while a program has it open
+      Given a queue that has run a job under the limit "model"
+      And the shared machine file is then damaged
+      When another job under the limit "model" runs, and a third after the queue is opened again
+      Then both jobs are done
+      And at most one file is set aside
+
+    @id:SCN-083 @test:TestDamageReportedByAQueryIsRetriedOnce
+    Scenario: A healthy shared file is not set aside when one query reports damage
+      Given a queue with the shared machine file open
+      When a query on the shared file reports damage once
+      Then the query is run once more and succeeds
+      And no file is set aside
+
+    @id:SCN-084 @test:TestProgramFollowsARebuiltSharedFile
+    Scenario: A program moves to the new shared file after another program set the old one aside
+      Given a program that holds the shared machine file open
+      And another program set that file aside and holds the limit "model" in the new one
+      When the first program runs a job under the limit "model"
+      Then the job does not start while the limit is held
+      And it runs once the limit is free
+
+    @id:SCN-085 @test:TestSetAsideFilesAreCapped
+    Scenario: Only the newest 3 damaged files are kept
+      Given the shared machine file is damaged and set aside 6 times
+      When the files beside it are counted
+      Then 3 files set aside remain

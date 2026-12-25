@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,25 @@ type machine struct {
 
 	mu sync.Mutex
 	db *sql.DB
+	// was is the file db was opened on. Another program may set a damaged
+	// file aside while this one still holds it open: the path then names a
+	// different file, and this handle must not be used any more.
+	was os.FileInfo
+}
+
+// keptAsides is how many damaged files stay beside the shared file.
+const keptAsides = 3
+
+// current drops the handle if the path no longer names the file it was opened
+// on. The caller holds m.mu.
+func (m *machine) current() {
+	if m.db == nil {
+		return
+	}
+	if now, err := os.Stat(m.file()); err != nil || !os.SameFile(m.was, now) {
+		m.db.Close()
+		m.db = nil
+	}
 }
 
 func newMachine(dir string, now func() time.Time) *machine {
@@ -55,7 +75,7 @@ func damaged(err error) bool {
 func (m *machine) open() (*sql.DB, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.db != nil {
+	if m.current(); m.db != nil {
 		return m.db, nil
 	}
 	db, err := openDB(m.file(), machineMigrations)
@@ -67,6 +87,10 @@ func (m *machine) open() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if m.was, err = os.Stat(m.file()); err != nil {
+		db.Close()
+		return nil, err
+	}
 	m.db = db
 	return db, nil
 }
@@ -75,6 +99,7 @@ func (m *machine) open() (*sql.DB, error) {
 func (m *machine) opened() *sql.DB {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.current()
 	return m.db
 }
 
@@ -153,6 +178,21 @@ func (m *machine) rebuild(cause error) error {
 			os.Remove(path + side) // a new database must not read the old one's journal
 		}
 	}
+	// Keep the newest few: a file that keeps being damaged must not fill the folder.
+	if old, _ := filepath.Glob(path + ".damaged-*"); len(old) > 0 {
+		var mains []string
+		for _, p := range old {
+			if !strings.HasSuffix(p, "-wal") && !strings.HasSuffix(p, "-shm") {
+				mains = append(mains, p)
+			}
+		}
+		slices.Sort(mains) // the name ends in the time, so this is oldest first
+		for i := 0; i < len(mains)-keptAsides; i++ {
+			for _, side := range []string{"", "-wal", "-shm"} {
+				os.Remove(mains[i] + side)
+			}
+		}
+	}
 	if m.rebuilt != nil {
 		m.rebuilt(filepath.Base(aside), cause)
 	}
@@ -200,7 +240,7 @@ func Queues(ctx context.Context, machineDir string) ([]QueueInfo, error) {
 }
 
 // registerWait is how long Open may spend adding the queue to the list.
-const registerWait = 250
+const registerWait = 50
 
 // register adds the queue to the machine's list for dashboards. It is done on
 // a connection of its own that gives up quickly, and its failure is not the
