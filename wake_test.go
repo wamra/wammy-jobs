@@ -54,6 +54,8 @@ func TestFailedWorkerStartsASuccessor(t *testing.T) {
 // explicit Wake starts over.
 func TestSuccessorsAreCapped(t *testing.T) {
 	e := newEnv(t)
+	spawnGrace = 50 * time.Millisecond
+	t.Cleanup(func() { spawnGrace = 5 * time.Second })
 	q := respawning(e)
 	t.Setenv("FAIL_FIRST", "1000")
 	id := add(t, q, "task", e.task("a", 0))
@@ -65,11 +67,50 @@ func TestSuccessorsAreCapped(t *testing.T) {
 	if j := get(t, q, id); j.State != Queued {
 		t.Fatalf("the job is %s", j.State)
 	}
+	// More adds start one worker each, and none of those is replaced.
+	for i := range 3 {
+		time.Sleep(2 * spawnGrace)
+		add(t, q, "task", e.task("more", 0))
+		eventually(t, "the added job's worker to fail", func() bool { return failures(e) == 2+maxSuccessors+i })
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := failures(e); n != 4+maxSuccessors {
+		t.Fatalf("%d workers were started after 3 more adds, want %d", n, 4+maxSuccessors)
+	}
 	t.Setenv("FAIL_FIRST", "")
+	time.Sleep(2 * spawnGrace)
 	if err := q.Wake(ctx); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the woken worker to run the job", func() bool { return get(t, q, id).State == Done })
+	var chain int
+	if q.db.QueryRow(`SELECT count(*) FROM settings WHERE name='successors'`).Scan(&chain); chain != 0 {
+		t.Fatal("a done job did not start the count again")
+	}
+}
+
+// A worker that listed itself and then cannot write its results is replaced
+// too, and that also stops after maxSuccessors.
+func TestWorkerThatCannotRecordIsReplacedAFewTimes(t *testing.T) {
+	e := newEnv(t)
+	q := respawning(e)
+	if _, err := q.db.Exec(`DROP TABLE runs`); err != nil {
+		t.Fatal(err)
+	}
+	add(t, q, "task", e.task("a", 0))
+	stopped := func() (n int) {
+		for _, ev := range events(t, q) {
+			if ev.Kind == EventStopped {
+				n++
+			}
+		}
+		return n
+	}
+	eventually(t, "the worker and its replacements to stop", func() bool { return stopped() == 1+maxSuccessors })
+	time.Sleep(500 * time.Millisecond)
+	if n := stopped(); n != 1+maxSuccessors {
+		t.Fatalf("%d workers stopped with an error, want %d", n, 1+maxSuccessors)
+	}
 }
 
 // A worker that was told to stop does not start another.

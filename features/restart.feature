@@ -20,6 +20,7 @@ Feature: Restart and wake
       When a job is added
       Then 4 workers are started and no more
       And the job is queued
+      And each of 3 more adds starts one worker that is not replaced
 
     @id:SCN-070 @test:TestStoppedWorkerStartsNothing
     Scenario: A worker that is told to stop starts no replacement
@@ -36,6 +37,7 @@ Feature: Restart and wake
       And workers no longer fail
       When the queue is woken
       Then the job is done
+      And failed workers may be replaced again
 
     @id:SCN-072 @test:TestStoppedWorkerStartsNothing
     Scenario: A wake runs the jobs a stopped worker left
@@ -60,3 +62,10 @@ Feature: Restart and wake
       Given a queue that could not be opened
       When the queue is woken
       Then the call fails as unavailable
+
+    @id:SCN-076 @test:TestWorkerThatCannotRecordIsReplacedAFewTimes
+    Scenario: A worker that cannot write its results is replaced 3 times and no more
+      Given a queue whose run history table is missing
+      And the queue starts a worker when a job is added
+      When a job is added
+      Then 4 workers stop with an error and no more

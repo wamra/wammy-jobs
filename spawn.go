@@ -16,11 +16,11 @@ import (
 
 // spawnGrace is how long a started worker has to register before another may be
 // started for the same kind.
-const spawnGrace = 5 * time.Second
+var spawnGrace = 5 * time.Second
 
 // maxSuccessors is how many workers in a row may be started by a worker that
-// ended with an error, before the queue waits for the next Add, Retry, Resume
-// or Wake.
+// ended with an error. The count starts again when a job is done; until then
+// an Add, Retry, Resume or Wake starts one worker and no more follow it.
 const maxSuccessors = 3
 
 // ensureWorker starts a worker unless one that knows kind is running or was
@@ -143,20 +143,19 @@ func (q *Queue) startWorker(ctx context.Context, kind string, successor bool) (b
 		if v, _ := strconv.ParseInt(at, 10, 64); !successor && err == nil && time.Since(time.UnixMilli(v)).Abs() < spawnGrace {
 			return nil
 		}
-		chain := 0
 		if successor {
 			var n string
 			err = tx.QueryRow(`SELECT value FROM settings WHERE name='successors'`).Scan(&n)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if chain, _ = strconv.Atoi(n); chain >= maxSuccessors {
+			chain, _ := strconv.Atoi(n)
+			if chain >= maxSuccessors {
 				return nil
 			}
-			chain++
-		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO settings(name, value) VALUES('successors',?)`, strconv.Itoa(chain)); err != nil {
-			return err
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO settings(name, value) VALUES('successors',?)`, strconv.Itoa(chain+1)); err != nil {
+				return err
+			}
 		}
 		start = true
 		_, err = tx.Exec(`INSERT OR REPLACE INTO settings(name, value) VALUES(?,?)`, marker, strconv.FormatInt(time.Now().UnixMilli(), 10))

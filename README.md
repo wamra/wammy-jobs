@@ -240,7 +240,7 @@ for _, e := range events {
 
 A worker starts when a job is added, retried or resumed. Two more things keep jobs from waiting:
 
-- A worker whose `Work` returns an error starts one replacement if jobs are still due. At most 3 replacements follow one another; after that the queue waits for the next `Add`, `Retry`, `Resume` or `Wake`. The worker's own `Options.Spawn` must be set for this.
+- A worker whose `Work` returns an error starts one replacement if jobs are still due. At most 3 replacements follow one another, and the count starts again when a job is done. Until then an `Add`, `Retry`, `Resume` or `Wake` starts one worker and nothing follows it. The worker's own `Options.Spawn` must be set for this, and it applies to any caller of `Work`, also one that runs it inline.
 - `q.Wake(ctx)` starts a worker if a job is due within `Linger`, or was left running by a worker that died, and no live worker knows its kind. Call it from any hook or timer; it does nothing when there is nothing to do.
 
 ```go
