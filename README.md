@@ -236,6 +236,19 @@ for _, e := range events {
 
 `Summary` is one line: the Go panic or fatal error line if the worker printed one, else its last line, or the error. The full text stays in the file named by `Output`. A job that was running when its worker died gets the same line in its `RunRecord.Error`. Events are removed after `Options.History`.
 
+### Wake and restart
+
+A worker starts when a job is added, retried or resumed. Two more things keep jobs from waiting:
+
+- A worker whose `Work` returns an error starts one replacement if jobs are still due. At most 3 replacements follow one another; after that the queue waits for the next `Add`, `Retry`, `Resume` or `Wake`. The worker's own `Options.Spawn` must be set for this.
+- `q.Wake(ctx)` starts a worker if a job is due within `Linger`, or was left running by a worker that died, and no live worker knows its kind. Call it from any hook or timer; it does nothing when there is nothing to do.
+
+```go
+q.Wake(ctx) // for example at session start: picks up what a crash or a stop left behind
+```
+
+A worker that was told to stop (its context was cancelled) starts nothing: its jobs wait for the next `Add` or `Wake`.
+
 ### Dashboards
 
 ```go
@@ -299,8 +312,8 @@ Each row is covered by a test in [guarantees_test.go](guarantees_test.go).
 
 ## Limitations
 
-- A retry (or `Wait`, or `Delay`) due later than `Linger` waits for the next trigger: the worker has left, and nothing wakes one until a job of that kind is added, retried or resumed, or you call `Work`.
-- A crashed job is picked up by the next worker that runs on that queue, and that worker records the crash. Nothing restarts one by itself, and nothing records a crash until then.
+- A retry (or `Wait`, or `Delay`) due later than `Linger` waits for the next trigger: the worker has left, and nothing wakes one until a job of that kind is added, retried or resumed, or you call `Wake` or `Work`.
+- A crashed job is picked up by the next worker that runs on that queue, and that worker records the crash. A crashed worker cannot restart itself: call `Wake` from a hook to pick its job up. Nothing records a crash until the next worker runs.
 - Under a backlog that grows without bound, a low-priority job can be delayed for a long time.
 - A handler that ignores its context cannot be cancelled or timed out.
 - If a spawned worker dies before it registers, adds in the next 5 seconds do not start another. Check the `spawn-*.log` files in `<queue>.workers/`.

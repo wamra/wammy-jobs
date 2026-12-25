@@ -54,6 +54,16 @@ func (q *Queue) Work(ctx context.Context, o WorkOptions) error {
 		// Said here, where it can be said: the caller may be a detached
 		// process that nobody watches.
 		recordEvent(q.db, ms(q.o.Now()), EventStopped, id, summarize(err.Error()), q.ownOutputName())
+		// A worker that never got as far as listing itself must not make the
+		// next start wait out the grace of this one.
+		for _, k := range q.kindNames() {
+			q.db.Exec(`DELETE FROM settings WHERE name=?`, "spawn:"+k)
+		}
+		if ctx.Err() == nil {
+			// Not asked to stop: the jobs still queued must not wait for the
+			// next Add. Bounded, so a queue that cannot work does not spin.
+			q.wake(context.WithoutCancel(ctx), true)
+		}
 	}
 	return err
 }

@@ -113,6 +113,9 @@ func helper(args []string) error {
 	if mode == "hook" {
 		o.Spawn = helperCmd("work", dir, path).Args
 	}
+	if mode == "worker" { // a worker that can start workers, as a real program's does
+		o.Spawn, mode = helperCmd("worker", dir, path).Args, "work"
+	}
 	if step := os.Getenv("CRASH_AT"); step != "" && mode == "work" {
 		crashPoint = func(s string) {
 			if s == step {
@@ -127,6 +130,11 @@ func helper(args []string) error {
 	}
 	defer q.Close()
 	registerDefault(q)
+	if n, _ := strconv.Atoi(os.Getenv("FAIL_FIRST")); mode == "work" && len(fileLines(filepath.Join(dir, "failed"))) < n {
+		// A worker that cannot work: its kind is followed by one nobody registered.
+		record(filepath.Join(dir, "failed"), "failed")
+		Handle(q, "broken", func(context.Context, *Run[int]) error { return nil }, Kind{Then: "missing"})
+	}
 	switch mode {
 	case "work":
 		return q.Work(ctx, WorkOptions{})
@@ -254,4 +262,9 @@ func holdLock(t *testing.T, file string) func() {
 		t.Fatal(err)
 	}
 	return func() { l.Release() }
+}
+
+func fileLines(file string) []string {
+	text, _ := os.ReadFile(file)
+	return strings.Fields(string(text))
 }
