@@ -1,9 +1,9 @@
 package jobs
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,20 +85,29 @@ func recordEvent(db execer, at int64, kind, worker, summary, output string) erro
 	return err
 }
 
-// summarize is the first line with text in it, kept short.
+// summarize is the one line that says most about why a program stopped: the
+// last line that starts a Go panic or fatal error, else the last line with
+// text in it. It is kept short.
 func summarize(text string) string {
+	last, cause := "", ""
 	for _, line := range strings.Split(text, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			if r := []rune(line); len(r) > 200 {
-				line = string(r[:200])
+			last = line
+			if strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:") {
+				cause = line
 			}
-			return line
 		}
 	}
-	return ""
+	if cause != "" {
+		last = cause
+	}
+	if r := []rune(last); len(r) > 200 {
+		last = string(r[:200])
+	}
+	return last
 }
 
-// outputSummary is the first line of a worker's output file. The name comes
+// outputSummary summarizes the end of a worker's output file. The name comes
 // from a database or a folder listing: only an ordinary file with the shape of
 // an output name is read.
 func (q *Queue) outputSummary(name string) string {
@@ -114,9 +123,12 @@ func (q *Queue) outputSummary(name string) string {
 		return ""
 	}
 	defer f.Close()
-	head := make([]byte, 4096)
-	n, _ := bufio.NewReader(f).Read(head)
-	return summarize(string(head[:n]))
+	const tail = 64 << 10
+	if fi, err := f.Stat(); err == nil && fi.Size() > tail {
+		f.Seek(-tail, io.SeekEnd)
+	}
+	text, _ := io.ReadAll(io.LimitReader(f, tail))
+	return summarize(string(text))
 }
 
 // recordOrphans records workers that were started, printed something and never

@@ -234,7 +234,7 @@ for _, e := range events {
 | `jobs.EventFailedToStart` | a started worker printed something and never reached the queue | the next start or the next worker, 10 s or more later |
 | `jobs.EventStopped` | `Work` returned an error | that worker |
 
-`Summary` is the first line the worker printed, or of the error. The full text stays in the file named by `Output`. A job that was running when its worker died gets the same line in its `RunRecord.Error`. Events are removed after `Options.History`.
+`Summary` is one line: the Go panic or fatal error line if the worker printed one, else its last line, or the error. The full text stays in the file named by `Output`. A job that was running when its worker died gets the same line in its `RunRecord.Error`. Events are removed after `Options.History`.
 
 ### Dashboards
 

@@ -393,8 +393,12 @@ func (w *worker) recover(ctx context.Context) error {
 		// A dead worker's lock is never taken again, so it is still dead.
 		why := map[string]string{}
 		for _, d := range gone {
-			if _, err := tx.Exec(`DELETE FROM workers WHERE id=?`, d.id); err != nil {
+			res, err := tx.Exec(`DELETE FROM workers WHERE id=?`, d.id)
+			if err != nil {
 				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n == 0 {
+				continue // another worker found it first and has said so
 			}
 			var output string
 			if err := tx.QueryRow(`SELECT value FROM settings WHERE name=?`, "output:"+d.id).Scan(&output); err != nil && !errors.Is(err, sql.ErrNoRows) {

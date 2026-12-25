@@ -155,3 +155,62 @@ func TestUpgradeFromFirstSchema(t *testing.T) {
 	_ = sql.ErrNoRows
 	_ = os.ErrNotExist
 }
+
+// Twenty workers find the same dead worker: it is recorded once.
+func TestCrashIsRecordedOnce(t *testing.T) {
+	e := newEnv(t)
+	q := e.open()
+	registerDefault(q)
+	id := add(t, q, "task", e.task("a", 0))
+	cmd := helperCmd("work", e.dir, e.path)
+	cmd.Env = append(os.Environ(), "CRASH_AT=claimed")
+	cmd.Run()
+	for i := range 40 {
+		add(t, q, "task", e.task(string(rune('b'+i)), 20))
+	}
+	done := make(chan error)
+	for range 20 {
+		go func() { done <- helperCmd("work", e.dir, e.path).Run() }()
+	}
+	for range 20 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if list := events(t, q); len(list) != 1 || list[0].Kind != EventCrashed {
+		t.Fatalf("events %+v", list)
+	}
+	if get(t, q, id).State != Done {
+		t.Fatal("the crashed job did not run again")
+	}
+}
+
+// A worker command that cannot be started at all.
+func TestSpawnFailureIsRecorded(t *testing.T) {
+	e := newEnv(t)
+	q := e.open(func(o *Options) { o.Spawn = []string{filepath.Join(e.dir, "no-such-program")} })
+	registerDefault(q)
+	if _, _, err := q.Add(ctx, "task", task{}); err == nil {
+		t.Fatal("no error from a worker that cannot start")
+	}
+	list := events(t, q)
+	if len(list) != 1 || list[0].Kind != EventFailedToStart || !strings.Contains(list[0].Summary, "no-such-program") {
+		t.Fatalf("events %+v", list)
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	for text, want := range map[string]string{
+		"":                           "",
+		"one\n\n":                    "one",
+		"start\nmiddle\nlast line\n": "last line",
+		"hello\npanic: nil map\n\ngoroutine 1 [running]:\nmain.main()\n":          "panic: nil map",
+		"panic: first [recovered]\n\tpanic: second\n":                             "panic: second",
+		"x\nfatal error: all goroutines are asleep - deadlock!\n\ngoroutine 1:\n": "fatal error: all goroutines are asleep - deadlock!",
+		strings.Repeat("é", 300):                                                  strings.Repeat("é", 200),
+	} {
+		if got := summarize(text); got != want {
+			t.Errorf("summarize(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

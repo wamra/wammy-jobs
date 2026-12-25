@@ -105,7 +105,7 @@ func helperCmd(mode, dir, queue string, more ...string) *exec.Cmd {
 func helper(args []string) error {
 	mode, dir, path := args[0], args[1], args[2]
 	if mode == "broken" { // a worker that dies before it opens the queue
-		fmt.Fprint(os.Stderr, "\npanic: broken worker\n\ngoroutine 1 [running]:\n")
+		fmt.Fprint(os.Stderr, "loading\n\npanic: broken worker\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:10 +0x1d\nexit status 2\n")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -116,7 +116,7 @@ func helper(args []string) error {
 	if step := os.Getenv("CRASH_AT"); step != "" && mode == "work" {
 		crashPoint = func(s string) {
 			if s == step {
-				fmt.Fprintln(os.Stderr, "crash at", step)
+				fmt.Fprintln(os.Stderr, "starting\nworking on it\ncrash at", step)
 				os.Exit(3)
 			}
 		}
